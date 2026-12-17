@@ -15,8 +15,22 @@
   function debounceEmit() { let t; return (c) => { clearTimeout(t); t = setTimeout(() => listeners.forEach(f => f(c)), 30); }; }
 
   const save = c => lsSet(c, mem[c]);
-  const all = c => Object.values(mem[c]).filter(x => !x.del);
-  const get = (c, id) => { const x = mem[c][id]; return x && !x.del ? x : null; };
+  /* Banco de preguntas incluido en la app (qbank/*.js): se mezcla con lo guardado; lo guardado manda (ediciones y borrados). */
+  const QB = {};
+  const qhash = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = (h * 33 ^ t.charCodeAt(i)) >>> 0; return h.toString(36); };
+  A.qb = (sid, list, src = 'banco') => list.forEach(x => {
+    const id = 'bk-' + sid + '-' + qhash(x.q + '|' + (x.type || 'mc'));
+    let o = x.o, a = x.a;
+    if (Array.isArray(o) && !x.f) { // orden fijo por pregunta (barajado con semilla) para que la correcta no caiga siempre en la misma letra
+      let h = parseInt(qhash(id), 36) || 1; const idx = o.map((_, i) => i);
+      for (let i = idx.length - 1; i > 0; i--) { h ^= h << 13; h ^= h >>> 17; h ^= h << 5; h >>>= 0; const j = (h >>> 8) % (i + 1); [idx[i], idx[j]] = [idx[j], idx[i]]; }
+      o = idx.map(i => x.o[i]); a = idx.indexOf(x.a);
+    }
+    QB[id] = { id, sid, tid: x.t || '', type: x.type || 'mc', q: x.q, options: o, answer: a, expl: x.e || '', src, created: 0, upd: 0 };
+  });
+  const base = c => c === 'qs' ? QB : null;
+  const all = c => { const b = base(c); return Object.values(b ? Object.assign({}, b, mem[c]) : mem[c]).filter(x => !x.del); };
+  const get = (c, id) => { const x = mem[c][id] || base(c)?.[id]; return x && !x.del ? x : null; };
   const put = (c, obj) => {
     if (!obj.id) obj.id = A.uid();
     if (!obj.created) obj.created = Date.now();
@@ -26,7 +40,7 @@
   };
   const patch = (c, id, ch) => { const o = get(c, id); if (!o) return null; return put(c, Object.assign({}, o, ch)); };
   const del = (c, id) => {
-    const o = mem[c][id]; if (!o) return;
+    const o = mem[c][id] || base(c)?.[id]; if (!o) return;
     const t = { id, del: true, upd: Date.now() };
     mem[c][id] = t; save(c); push(c, t); emit(c);
     return o;
