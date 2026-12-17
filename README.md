@@ -1,4 +1,4 @@
-# Campus ADE · Finales
+# StudyPro · Campus ADE
 
 Aula de estudio para los finales de ADE (enero 2027): clases en vídeo narradas por tema, apuntes, tests, flashcards, simulacros y planificador.
 
