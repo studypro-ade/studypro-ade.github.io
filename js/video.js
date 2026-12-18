@@ -5,7 +5,7 @@
   const { plain, prep, LET } = A.LX;
   const L = () => A.L;
   const mmss = s => { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60); return m + ':' + String(s % 60).padStart(2, '0'); };
-  const KATEX = 'vendor/katex/';
+  const KATEX = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/';
   let kP = null;
   const katexReady = () => kP || (kP = (A.loadCss(KATEX + 'katex.min.css'), A.loadScript(KATEX + 'katex.min.js')).then(() => !!window.katex).catch(() => false));
 
@@ -267,14 +267,17 @@
     const T = P.T, b = T.beats[P.bi]; P.t0 = performance.now(); P.off = 0;
     if (!b.text) return P.timer = setTimeout(() => after(P.bi, g), 1600 / rate());
     if (P.engine === 'claude' && P.tts) {
-      const lines = []; for (let k = P.bi; k <= b.sc.b1 && lines.length < 40; k++) { const bb = T.beats[k]; if (bb.text) lines.push({ text: plain(bb.text), id: 'b' + k, language: 'es' }); if (bb.wait) break; }
+      const lines = []; for (let k = P.bi; k <= b.sc.b1 && lines.length < 40; k++) { const bb = T.beats[k]; if (bb.text) lines.push(Object.assign({ text: plain(bb.text), id: 'b' + k, language: 'es' }, pref().cvoice ? { voice: pref().cvoice } : {})); if (bb.wait) break; }
       const lastId = +lines[lines.length - 1].id.slice(1);
       P.tts.speak(lines, { language: 'es', rate: rate() }).then(() => { if (g === P.gen) after(lastId, g); }).catch(e => ttsErr(e, g));
     } else if (P.engine === 'browser' && window.speechSynthesis) {
-      const u = new SpeechSynthesisUtterance(plain(b.text)); u.lang = 'es-ES'; if (P.voice) u.voice = P.voice; u.rate = rate();
-      u.onend = () => { if (g === P.gen) after(P.bi, g); };
-      u.onerror = e => { if (g === P.gen && e.error !== 'interrupted' && e.error !== 'canceled') { setEngine('silent', true); A.toast('La voz del sistema ha fallado. Sigo con subtítulos.'); run(g); } };
-      speechSynthesis.speak(u);
+      const parts = splitSpeech(plain(b.text)), k0 = P.bi;
+      parts.forEach((txt, j) => {
+        const u = new SpeechSynthesisUtterance(txt); u.lang = (P.voice && P.voice.lang) || 'es-ES'; if (P.voice) u.voice = P.voice; u.rate = rate() * 0.97; u.pitch = 1;
+        if (j === parts.length - 1) u.onend = () => { if (g === P.gen) after(k0, g); };
+        u.onerror = e => { if (g === P.gen && e.error !== 'interrupted' && e.error !== 'canceled') { P.gen++; stopAll(); setEngine('silent', true); A.toast('La voz del sistema ha fallado. Sigo con subtítulos.'); run(P.gen); } };
+        speechSynthesis.speak(u);
+      });
     } else P.timer = setTimeout(() => after(P.bi, g), (b.d - b.wait - GAPS) / rate() * 1000 + 500);
   }
   function after(k, g) {
@@ -320,11 +323,63 @@
   }
   const hasBrowserVoice = () => { try { return !!(window.speechSynthesis && speechSynthesis.getVoices().some(v => /^es/i.test(v.lang))); } catch { return false; } };
   function pickVoice() {
-    try {
-      const vs = speechSynthesis.getVoices().filter(v => /^es/i.test(v.lang)); if (!vs.length) return null;
-      const sc = v => (/natural|neural|online|premium|enhanced/i.test(v.name) ? 8 : 0) + (/es-ES/i.test(v.lang) ? 4 : 0) + (/google/i.test(v.name) ? 3 : 0) + (/m[oó]nica|elvira|alvaro|álvaro|jorge|paulina|lucia|lucía|dalia/i.test(v.name) ? 3 : 0);
-      return vs.sort((a, b) => sc(b) - sc(a))[0];
-    } catch { return null; }
+    const vs = sysVoices(); if (!vs.length) return null;
+    const w = pref().svoice; return (w && vs.find(v => v.voiceURI === w)) || vs[0];
+  }
+
+  /* Frases cortas: el navegador corta los textos largos y así las pausas suenan naturales. */
+  function splitSpeech(t) {
+    const out = []; for (const f of t.replace(/\s+/g, ' ').trim().split(/(?<=[.!?;:…])\s+/)) {
+      if (f.length <= 220) { if (f) out.push(f); continue; }
+      let cur = ''; for (const w of f.split(/(?<=,)\s+/)) { if ((cur + ' ' + w).length > 220 && cur) { out.push(cur); cur = w; } else cur = cur ? cur + ' ' + w : w; } if (cur) out.push(cur);
+    }
+    return out.length ? out : [t];
+  }
+  /* Pantalla completa: API del navegador y, si no se deja (iPhone, dentro de Claude), modo cine que ocupa toda la ventana. */
+  const isFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement || (P.el && $('#lp-player', P.el)?.classList.contains('lp-cine')));
+  function setFullUI() { const b = P.el && $('#lp-full', P.el); if (!b) return; const f = isFull(); b.innerHTML = ic(f ? 'compress' : 'expand') + `<span>${f ? 'Salir' : 'Pantalla completa'}</span>`; b.setAttribute('aria-label', f ? 'Salir de pantalla completa' : 'Pantalla completa'); }
+  function cine(on) { const p = P.el && $('#lp-player', P.el); if (!p) return; p.classList.toggle('lp-cine', on); document.documentElement.classList.toggle('lp-cine-on', on); setFullUI(); }
+  function toggleFull() {
+    const p = P.el && $('#lp-player', P.el); if (!p) return;
+    if (p.classList.contains('lp-cine')) return cine(false);
+    if (document.fullscreenElement || document.webkitFullscreenElement) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
+    const req = p.requestFullscreen || p.webkitRequestFullscreen;
+    if (!req || !(document.fullscreenEnabled || document.webkitFullscreenEnabled)) return cine(true);
+    try { const r = req.call(p); if (r && r.then) r.then(() => { try { screen.orientation?.lock?.('landscape').catch(() => { }); } catch { } }).catch(() => cine(true)); } catch { cine(true); }
+  }
+  document.addEventListener('fullscreenchange', setFullUI); document.addEventListener('webkitfullscreenchange', setFullUI);
+  addEventListener('keydown', e => { if (e.key === 'Escape' && P.el && $('#lp-player', P.el)?.classList.contains('lp-cine')) cine(false); });
+  /* ---------- voces ---------- */
+  const CLAUDE_VOICES = [['airy', 'clara'], ['buttery', 'cálida'], ['glassy', 'nítida'], ['rounded', 'suave']];
+  const ARTIFACT_URL = 'https://claude.ai/artifact/UZx68teFoahhPoVYcdYNf6';
+  const inClaude = () => !!(window.claude && claude.use);
+  function sysVoices() { try { const sc = voiceScore; return speechSynthesis.getVoices().filter(v => /^es/i.test(v.lang)).sort((a, b) => sc(b) - sc(a)); } catch { return []; } }
+  function voiceScore(v) { return (/natural|neural|online|premium|enhanced|mejorad/i.test(v.name) ? 10 : 0) + (/google/i.test(v.name) ? 4 : 0) + (/m[oó]nica|elvira|alvaro|álvaro|jorge|paulina|luc[ií]a|dalia|marisol|helena|pablo/i.test(v.name) ? 3 : 0) + (/es-ES/i.test(v.lang) ? 3 : /es-MX|es-US/i.test(v.lang) ? 1 : 0) + (v.localService ? 0 : 1); }
+  function voiceOpts() {
+    const cur = engKey(), o = (v, l, dis) => `<option value="${v}" ${v === cur ? 'selected' : ''} ${dis ? 'disabled' : ''}>${esc(l)}</option>`;
+    let h = '';
+    if (P.ttsOK) h += `<optgroup label="Voz de Claude">${o('claude', 'Claude · la tuya')}${CLAUDE_VOICES.map(([k, l]) => o('claude:' + k, 'Claude · ' + l)).join('')}</optgroup>`;
+    else if (!inClaude() || P.ttsTried) h += `<optgroup label="Voz de Claude">${o('claude-open', 'Voz de Claude (abrir en Claude) ↗')}</optgroup>`;
+    const vs = sysVoices();
+    if (vs.length) h += `<optgroup label="Voz del sistema">${o('browser', 'Sistema · la mejor (' + vs[0].name.replace(/\s*\(.*\)/, '').slice(0, 24) + ')')}${vs.slice(0, 12).map(v => o('browser:' + v.voiceURI, 'Sistema · ' + v.name.slice(0, 40))).join('')}</optgroup>`;
+    return h + o('silent', 'Solo subtítulos');
+  }
+  const engKey = () => { const p = pref(); return P.engine === 'claude' ? (p.cvoice ? 'claude:' + p.cvoice : 'claude') : P.engine === 'browser' ? (p.svoice ? 'browser:' + p.svoice : 'browser') : 'silent'; };
+  function refreshVoices() { const sel = P.el && $('#lp-engine', P.el); if (sel) { sel.innerHTML = voiceOpts(); sel.value = engKey(); } }
+  function pickEngine(v) {
+    if (v === 'claude-open') { refreshVoices(); openInClaude(); return; }
+    const was = P.playing; P.gen++; stopAll(); if (P.tts) P.tts.stop().catch(() => { });
+    const [e, sub] = v.split(':'); const rest = v.slice(e.length + 1);
+    if (e === 'claude') setPref({ cvoice: sub ? rest : '' });
+    if (e === 'browser') { setPref({ svoice: sub ? rest : '' }); P.voice = pickVoice(); }
+    setEngine(e); P.paused = null; P.playing = was; setPlayUI(); if (was) run(P.gen);
+  }
+  function openInClaude() {
+    pause();
+    const m = document.createElement('div'); m.className = 'lp-modal';
+    m.innerHTML = `<div class="card"><h3>Escuchar con la voz de Claude</h3><p>La voz de Claude la pone la propia app de Claude, así que solo suena cuando abres el aula desde Claude (web o app de Claude) con tu cuenta. Aquí, en la web pública, el navegador solo deja usar las voces del sistema.</p><p class="small mute">En Claude: entra en <b>Clases</b>, abre esta misma clase (${esc((P.el && $('#lp-sel', P.el)?.selectedOptions[0]?.textContent) || '')}) y elige «Claude» en el selector de voz.</p><div class="row"><a class="btn pri" href="${ARTIFACT_URL}" target="_blank" rel="noopener">Abrir el aula en Claude ↗</a><button class="btn ghost" data-x>Seguir aquí</button></div></div>`;
+    document.body.appendChild(m); const close = () => m.remove();
+    m.onclick = e => { if (e.target === m || e.target.closest('[data-x]')) close(); };
   }
   function bestEngine() { const e = pref().engine; if (e === 'browser' || e === 'silent') return e; return P.ttsOK ? 'claude' : (hasBrowserVoice() ? 'browser' : 'silent'); }
   function setEngine(e, auto) {
@@ -332,13 +387,13 @@
     if (e === 'browser' && !window.speechSynthesis) e = 'silent';
     if (P.engine === 'claude' && e !== 'claude' && P.tts) P.tts.stop().catch(() => { });
     P.engine = e; if (!auto) setPref({ engine: e });
-    const sel = P.el && $('#lp-engine', P.el); if (sel) { sel.value = e; [...sel.options].forEach(o => { if (o.value === 'claude') o.disabled = !P.ttsOK; if (o.value === 'browser') o.disabled = !hasBrowserVoice(); }); }
+    refreshVoices();
   }
   (async () => {
-    try { if (window.speechSynthesis) { P.voice = pickVoice(); speechSynthesis.onvoiceschanged = () => { P.voice = pickVoice(); if (!P.playing) setEngine(bestEngine(), true); }; } } catch { }
+    try { if (window.speechSynthesis) { P.voice = pickVoice(); speechSynthesis.onvoiceschanged = () => { P.voice = pickVoice(); if (!P.playing) setEngine(bestEngine(), true); else refreshVoices(); }; } } catch { }
     if (!window.claude || !claude.use) return;
     try {
-      const t = await claude.use('tts'); if (!t) return;
+      const t = await claude.use('tts'); P.ttsTried = true; if (!t) { refreshVoices(); return; }
       P.tts = t; P.ttsOK = true;
       t.onLine(({ id }) => { if (!id || P.engine !== 'claude' || !P.T) return; const k = +id.slice(1); if (k !== P.bi && P.T.beats[k]) startBeat(k); P.off = 0; });
       t.onPosition(({ ms }) => { if (P.engine === 'claude' && !P.waiting) P.off = ms / 1000 * rate(); });
@@ -397,10 +452,10 @@
             <button class="ib" id="lp-next" aria-label="Paso siguiente">${ic('right')}</button>
             <button class="ib" id="lp-nexts" aria-label="Diapositiva siguiente">${ic('right')}${ic('right')}</button>
             <span class="num lp-time" id="lp-time">0:00</span><span class="sp"></span>
-            <label class="lp-sel"><span class="sr">Voz</span><select id="lp-engine" aria-label="Voz"><option value="claude">Voz de Claude</option><option value="browser">Voz del sistema</option><option value="silent">Solo subtítulos</option></select></label>
+            <label class="lp-sel"><span class="sr">Voz</span><select id="lp-engine" aria-label="Voz">${voiceOpts()}</select></label>
             <label class="lp-sel"><span class="sr">Velocidad</span><select id="lp-rate" aria-label="Velocidad">${[0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.5].map(r => `<option value="${r}" ${r === rate() ? 'selected' : ''}>${String(r).replace('.', ',')}×</option>`).join('')}</select></label>
             <button class="ib txt" id="lp-cc" aria-pressed="true" aria-label="Subtítulos">CC</button>
-            <button class="ib" id="lp-full" aria-label="Pantalla completa">${ic('zoomin')}</button>
+            <button class="ib lp-fsb" id="lp-full" aria-label="Pantalla completa" title="Pantalla completa (F)">${ic('expand')}<span>Pantalla completa</span></button>
           </div>
         </div>
         <div class="lp-under"><b id="lp-now"></b><span class="small mute">Espacio: reproducir · ← →: paso · Mayús + ← →: diapositiva · N: nota · C: subtítulos · F: pantalla completa</span></div>
@@ -455,9 +510,9 @@
     $('#lp-thinkGo', el).onclick = () => { if (!P.waiting) return; clearInterval(P.wt); P.waiting = false; $('#lp-think', el).hidden = true; if (!P.playing) { P.playing = true; setPlayUI(); P.gen++; } next(P.bi, P.gen); };
     $('#lp-stage', el).onclick = e => { if (e.target.closest('button,a,input')) return; toggle(); };
     $('#lp-rate', el).onchange = e => { setPref({ rate: +e.target.value }); if (P.tts && P.tts.setRate) P.tts.setRate(+e.target.value).catch(() => { }); if (P.playing && P.engine !== 'claude') seek(P.bi); };
-    $('#lp-engine', el).onchange = e => { const was = P.playing; P.gen++; stopAll(); if (P.tts) P.tts.stop().catch(() => { }); setEngine(e.target.value); P.paused = null; P.playing = was; setPlayUI(); if (was) run(P.gen); };
+    $('#lp-engine', el).onchange = e => pickEngine(e.target.value);
     $('#lp-cc', el).onclick = () => { const v = !(pref().cc !== false); setPref({ cc: v }); setCC(v); };
-    $('#lp-full', el).onclick = () => { const p = $('#lp-player', el); try { document.fullscreenElement ? document.exitFullscreen() : p.requestFullscreen().catch(() => A.toast('La pantalla completa no está disponible aquí.')); } catch { A.toast('La pantalla completa no está disponible aquí.'); } };
+    $('#lp-full', el).onclick = () => toggleFull();
     $$('.lp-tabs button', el).forEach(b => b.onclick = () => { P.panel = b.dataset.p; pane(); });
     const pr = $('#lp-prog', el); let drag = false;
     const at = e => { const r = pr.getBoundingClientRect(); const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); const t = x * P.T.dur; const k = P.T.beats.findIndex(b => b.t + b.d > t); return k < 0 ? P.T.beats.length - 1 : k; };
@@ -479,7 +534,7 @@
     else if (k === 'f') $('#lp-full', P.el).click();
   });
   // Al salir de la clase: parar y guardar
-  addEventListener('hashchange', () => { if (!/^#clase-/.test(location.hash) && P.T) { pause(); P.gen++; stopAll(); if (P.tts) P.tts.stop().catch(() => { }); flushTime(true); flushProg(); P.el = null; } });
+  addEventListener('hashchange', () => { document.documentElement.classList.remove('lp-cine-on'); if (!/^#clase-/.test(location.hash) && P.T) { pause(); P.gen++; stopAll(); if (P.tts) P.tts.stop().catch(() => { }); flushTime(true); flushProg(); P.el = null; } });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { flushTime(true); flushProg(); } });
 
   /* ---------- listado de clases ---------- */
